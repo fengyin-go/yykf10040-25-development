@@ -21,6 +21,29 @@ def require_service(module: str):
     return service
 
 
+@router.get("/shift-receipts", response_model=list)
+def list_shift_receipts() -> list[dict[str, Any]]:
+    """班次交账回执清单：领班刷新后按回执继续办理。"""
+    from app.services import shift_account
+
+    shift_account.sync_receipts()
+    for receipt in shift_account.receipts():
+        shift_account.refresh(receipt)
+    return [shift_account.view(receipt) for receipt in shift_account.receipts()]
+
+
+@router.get("/shift-receipts/{receipt_id}", response_model=dict)
+def get_shift_receipt(receipt_id: str) -> dict[str, Any]:
+    from app.services import shift_account
+
+    shift_account.sync_receipts()
+    receipt = shift_account.resolve_receipt(value=receipt_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail=f"班次回执 {receipt_id} 不存在")
+    shift_account.refresh(receipt)
+    return shift_account.view(receipt)
+
+
 @router.get("/{module}", response_model=PageResult[dict])
 def list_entries(
     module: str,
@@ -94,5 +117,6 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action_with_values(
+        entry_id, payload.action.strip(), payload.values or {})
     return ActionResult(ok=entry is not None, message=message, entry=entry)

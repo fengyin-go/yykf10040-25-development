@@ -9,6 +9,9 @@ import sqlite3
 
 from app.seed import SEED_ROWS
 
+# 运行期台账（不写进示例数据），启动时就建好，避免写事务里再开连接。
+RUNTIME_MODULES = ("shift_receipts",)
+
 
 class Store:
     def __init__(self):
@@ -24,6 +27,9 @@ class Store:
                 [
                     (name, json.dumps(rows, ensure_ascii=False))
                     for name, rows in SEED_ROWS.items()
+                ] + [
+                    (name, json.dumps([], ensure_ascii=False))
+                    for name in RUNTIME_MODULES
                 ],
             )
 
@@ -32,15 +38,24 @@ class Store:
 
     @contextmanager
     def edit(self, module):
+        active = self.active.get()
+        if active:
+            # 嵌套写入沿用外层事务：外层负责一次性提交，避免 SQLite 重复加锁。
+            yield
+            return
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            modules = [name.strip() for name in module.split(",") if name.strip()]
+            records = {name: self.read(db, name) for name in modules}
+            token = self.active.set((db, modules, records))
             try:
                 yield
-                db.execute(
+                db.executemany(
                     "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
+                    [
+                        (json.dumps(records[name], ensure_ascii=False), name)
+                        for name in modules
+                    ],
                 )
             finally:
                 self.active.reset(token)
@@ -55,11 +70,19 @@ class Store:
     def module_names(self):
         return sorted(SEED_ROWS)
 
+    def ensure(self, module):
+        """业务运行期新增的台账（例如班次回执）按需建表，不写进示例数据。"""
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT OR IGNORE INTO modules VALUES (?,?)",
+                (module, json.dumps([], ensure_ascii=False)),
+            )
+
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, modules, records = active
+            return records[module] if module in modules else self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

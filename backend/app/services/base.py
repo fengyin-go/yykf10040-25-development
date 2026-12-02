@@ -6,6 +6,10 @@ from typing import Any
 from app.store import store
 
 
+class DomainError(Exception):
+    """领域规则拒绝请求时抛出，由路由层转成可读的业务提示。"""
+
+
 class BaseModuleService:
     MODULE = ""
     ENTITY = ""
@@ -15,6 +19,19 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 与其它模块共享台账时一起纳入同一事务，例如 shift_receipts。
+    RELATED_MODULES: list[str] = []
+
+    def edit_scope(self) -> str:
+        return ",".join([self.MODULE, *self.RELATED_MODULES])
+
+    def _run_with_values(self, entry_id: int, action: str,
+                         values: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        self._action_values = dict(values or {})
+        try:
+            return self._run_action(entry_id, action)
+        finally:
+            self._action_values = {}
 
     def list_entries(
         self,
@@ -45,7 +62,7 @@ class BaseModuleService:
         return store.find(self.MODULE, entry_id)
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
-        with store.edit(self.MODULE):
+        with store.edit(self.edit_scope()):
             return self._create_entry(values)
 
     def _create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
@@ -65,8 +82,14 @@ class BaseModuleService:
         return entry, []
 
     def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+        with store.edit(self.edit_scope()):
+            return self._run_with_values(entry_id, action, {})
+
+    def run_action_with_values(
+        self, entry_id: int, action: str, values: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, str]:
+        with store.edit(self.edit_scope()):
+            return self._run_with_values(entry_id, action, values)
 
     def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
